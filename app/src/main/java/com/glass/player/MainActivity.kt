@@ -2,6 +2,16 @@
 package com.glass.player
 
 import android.Manifest
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PageSize
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.media3.common.C
+import androidx.media3.common.Tracks
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import android.app.Activity
 import android.content.ContentValues
 import android.os.SystemClock
@@ -11,6 +21,8 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.media3.exoplayer.SeekParameters
 import kotlinx.coroutines.Dispatchers
@@ -111,19 +123,18 @@ object S {
     var output by mutableIntStateOf(0)
     var autoOut by mutableStateOf(true)
     var speed by mutableFloatStateOf(1f)
-    var pitch by mutableIntStateOf(0)
     var abA by mutableLongStateOf(-1L)
     var abB by mutableLongStateOf(-1L)
     var counts by mutableStateOf(mapOf<Long, Int>())
     var recent by mutableStateOf(listOf<Long>())
     var source by mutableStateOf("Library")
-    val allTabs = listOf("folders", "albums", "playlists", "fav", "added", "most", "played", "never")
+    val allTabs = listOf("folders", "albums", "playlists", "fav", "added", "most", "played")
     var tabOrder by mutableStateOf(allTabs)
     var tabHidden by mutableStateOf(setOf<String>())
     val visibleTabs: List<String> get() = listOf("all") + tabOrder.filter { it !in tabHidden }
     fun tabName(id: String): String = when (id) {
         "all" -> "All Songs"; "folders" -> "Folders"; "albums" -> "Albums"; "playlists" -> "Playlists"
-        "fav" -> "Favourites"; "added" -> "Recently added"; "most" -> "Most played"; "played" -> "Recently played"; "never" -> "Never played"
+        "fav" -> "Favourites"; "added" -> "Recently added"; "most" -> "Most played"; "played" -> "Recently played"
         else -> id
     }
     fun saveTabs() { prefs.edit().putString("tab_order", tabOrder.joinToString(",")).putString("tab_hidden", tabHidden.joinToString(",")).apply() }
@@ -145,6 +156,8 @@ object S {
         l[a] = vis[vj]; l[b] = id; tabOrder = l; saveTabs()
     }
     fun setTabHidden(id: String, h: Boolean) { tabHidden = if (h) tabHidden + id else tabHidden - id; saveTabs() }
+    var settingsPage by mutableStateOf("")
+    var pitch by mutableIntStateOf(0)
     var countedId = ""
     lateinit var prefs: SharedPreferences
 
@@ -212,7 +225,9 @@ object S {
     fun clearWall() { prefs.edit().remove("wall").apply(); wall = null }
     fun saveLook() {
         prefs.edit().putInt("acc", Tm.accOverride?.toArgb() ?: 0).putFloat("gm", Tm.glassMul).putFloat("rm", Tm.radiusMul)
-            .putInt("glow", Tm.glow).putInt("seek", Tm.seek).apply()
+            .putInt("glow", Tm.glow).putInt("seek", Tm.seek)
+            .putInt("bgm", Tm.bgMode).putInt("bg1", Tm.bg1.toArgb()).putInt("bg2", Tm.bg2.toArgb())
+            .putInt("artglow", Tm.artGlow).putFloat("gsize", Tm.glowSize).putInt("specbg", Tm.specBg).apply()
     }
 
     private fun savePl() {
@@ -264,11 +279,15 @@ class MainActivity : ComponentActivity() {
         S.favs = pr.getStringSet("favs", emptySet()) ?: emptySet()
         S.dim = pr.getFloat("dim", 0.45f); S.blur = pr.getFloat("blur", 10f)
         S.focus = pr.getBoolean("focus", true); S.hires = pr.getBoolean("hires", false)
-        Tm.idx = pr.getInt("theme", Tm.studioIdx)
+        Tm.idx = pr.getInt("theme", Tm.luxeIdx)
+        if (!pr.getBoolean("luxe1", false)) { Tm.idx = Tm.luxeIdx; pr.edit().putBoolean("luxe1", true).putInt("theme", Tm.luxeIdx).apply() }
         val acc = pr.getInt("acc", 0)
         Tm.accOverride = if (acc != 0) Color(acc) else null
         Tm.glassMul = pr.getFloat("gm", 1f); Tm.radiusMul = pr.getFloat("rm", 1f)
         Tm.glow = pr.getInt("glow", 0); Tm.seek = pr.getInt("seek", 0)
+        Tm.bgMode = pr.getInt("bgm", 0)
+        Tm.artGlow = pr.getInt("artglow", 1); Tm.glowSize = pr.getFloat("gsize", 1f); Tm.specBg = pr.getInt("specbg", 1)
+        Tm.bg1 = Color(pr.getInt("bg1", 0xFF000000.toInt())); Tm.bg2 = Color(pr.getInt("bg2", 0xFF1E1B4B.toInt()))
         S.loadPl(); S.loadStats(); S.loadTabs(); Lyrics.init(this)
         PlayerHolder.crossfade.intValue = pr.getInt("cf", 0)
         pr.getString("wall", null)?.let { S.wall = loadBmp(this, Uri.parse(it)) }
@@ -313,9 +332,7 @@ fun App() {
         while (true) {
             S.pos = p.currentPosition; S.dur = p.duration.coerceAtLeast(0)
             S.qi = p.currentMediaItemIndex; S.qn = p.mediaItemCount
-            val cf = PlayerHolder.crossfade.intValue * 1000f
-            val base = if (cf > 0 && S.dur > 0 && p.isPlaying) minOf(1f, (S.dur - S.pos) / cf, S.pos / cf).coerceIn(0f, 1f) else 1f
-            p.volume = base * S.fadeMul
+            PlayerHolder.tick(S.fadeMul)
             if (S.abA >= 0 && S.abB > S.abA && S.pos >= S.abB) p.seekTo(S.abA)
             if (S.sleepEnd && S.dur > 0 && S.dur - S.pos < 400 && p.isPlaying) { p.pause(); S.sleepEnd = false }
             if (p.isPlaying && S.curId != S.countedId && S.pos > 10_000) { S.countedId = S.curId; S.markPlayed(S.curId) }
@@ -337,15 +354,19 @@ fun App() {
             PlayerHolder.player.pause(); S.fadeMul = 1f; S.sleepMin = 0
         }
     }
-    BackHandler(S.screen != 0) { S.screen = 0 }
+    BackHandler(S.screen != 0) { if (S.screen == 4 && S.settingsPage.isNotEmpty()) S.settingsPage = "" else S.screen = 0 }
 
     val th = Tm.cur
-    val bgBrush: Brush = if (th.bg.size == 1) SolidColor(th.bg[0]) else Brush.linearGradient(th.bg)
+    val bgBrush: Brush = when (Tm.bgMode) {
+        1 -> SolidColor(Tm.bg1)
+        2 -> Brush.linearGradient(listOf(Tm.bg1, Tm.bg2))
+        else -> if (th.bg.size == 1) SolidColor(th.bg[0]) else Brush.linearGradient(th.bg)
+    }
     MaterialTheme(colorScheme = darkColorScheme(primary = Color.White, onPrimary = Color.Black,
         surface = Color(0xFF121212), onSurface = Color.White, background = Color.Black, onBackground = Color.White)) {
-        CompositionLocalProvider(LocalContentColor provides th.text) {
+        CompositionLocalProvider(LocalContentColor provides Tm.text) {
             Box(Modifier.fillMaxSize().background(bgBrush)) {
-                if (Tm.idx == 2) {
+                if (Tm.idx == 2 && Tm.bgMode == 0) {
                     S.wall?.let {
                         Image(it, null, Modifier.fillMaxSize().then(if (S.blur > 0.5f) Modifier.blur(S.blur.dp) else Modifier), contentScale = ContentScale.Crop)
                         Box(Modifier.fillMaxSize().background(Color.Black.copy(S.dim)))
@@ -376,7 +397,38 @@ fun App() {
 }
 
 @Composable
+fun LuxeNav() {
+    val keys = listOf(1, 2, 5, 4)
+    val sel = keys.indexOfFirst { k ->
+        when (k) { 5 -> S.screen == 4 && S.settingsPage == "theme"; 4 -> S.screen == 4 && S.settingsPage != "theme"; else -> S.screen == k }
+    }
+    val dot by animateFloatAsState(if (sel < 0) 0f else sel.toFloat(), tween(280), label = "navdot")
+    val dotA by animateFloatAsState(if (sel < 0) 0f else 1f, tween(200), label = "navdota")
+    val gold = Tm.accent
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp).glass(26.dp, true).height(52.dp)) {
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+            keys.forEachIndexed { i, k ->
+                Box(Modifier.weight(1f).fillMaxHeight().bounce {
+                    when (k) {
+                        5 -> { S.settingsPage = "theme"; S.screen = 4 }
+                        4 -> { if (sel == i) S.screen = 0 else { S.settingsPage = ""; S.screen = 4 } }
+                        else -> S.screen = if (sel == i) 0 else k
+                    }
+                }, Alignment.Center) { NavIcon(k, sel == i) }
+            }
+        }
+        Canvas(Modifier.fillMaxSize()) {
+            val cw = size.width / 4f
+            val c = Offset((dot + 0.5f) * cw, size.height - 7.dp.toPx())
+            drawCircle(gold.copy(0.35f * dotA), 6.dp.toPx(), c)
+            drawCircle(gold.copy(dotA), 2.dp.toPx(), c)
+        }
+    }
+}
+
+@Composable
 fun NavBar() {
+    if (Tm.cur.luxe) { LuxeNav(); return }
     Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(10.dp).glass(30.dp, true).height(62.dp),
         Arrangement.SpaceEvenly, Alignment.CenterVertically) {
         listOf(1, 2, 3, 4).forEach { k ->
@@ -408,7 +460,7 @@ fun Mini() {
         }
         Spacer(Modifier.height(8.dp))
         val f = if (S.dur > 0) (S.pos.toFloat() / S.dur).coerceIn(0f, 1f) else 0f
-        Box(Modifier.fillMaxWidth().height(3.dp).background(Tm.cur.text.copy(0.2f))) {
+        Box(Modifier.fillMaxWidth().height(3.dp).background(Tm.text.copy(0.2f))) {
             Box(Modifier.fillMaxWidth(f).fillMaxHeight().background(Tm.accent))
         }
     }
@@ -428,8 +480,8 @@ fun PanelDialog(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit
 fun NameField(name: String, hint: String, onChange: (String) -> Unit, mod: Modifier) {
     Box(mod.glass(18.dp).padding(horizontal = 14.dp, vertical = 12.dp)) {
         if (name.isEmpty()) T(hint, 14.sp, 0.5f)
-        BasicTextField(name, onChange, Modifier.fillMaxWidth(), textStyle = TextStyle(color = Tm.cur.text, fontSize = 14.sp),
-            cursorBrush = SolidColor(Tm.cur.text), singleLine = true)
+        BasicTextField(name, onChange, Modifier.fillMaxWidth(), textStyle = TextStyle(color = Tm.text, fontSize = 14.sp),
+            cursorBrush = SolidColor(Tm.text), singleLine = true)
     }
 }
 
@@ -459,7 +511,7 @@ fun QueueDialog(onClose: () -> Unit) {
                     Row(Modifier.fillMaxWidth().clickable { p.seekTo(i, 0L) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         T((i + 1).toString(), 13.sp, 0.5f, Modifier.width(34.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(md.title?.toString() ?: "", color = if (i == p.currentMediaItemIndex) Tm.accent else Tm.cur.text, fontSize = 15.sp, maxLines = 1)
+                            Text(md.title?.toString() ?: "", color = if (i == p.currentMediaItemIndex) Tm.accent else Tm.text, fontSize = 15.sp, maxLines = 1)
                             T(md.artist?.toString() ?: "", 12.sp, 0.6f, lines = 1)
                         }
                         T("×", 24.sp, 0.7f, Modifier.clickable { p.removeMediaItem(i); S.saveQueue(); tick++ }.padding(horizontal = 10.dp))
@@ -523,8 +575,14 @@ fun ExtraRow(kind: String, sub: String) {
     var sm by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
     if (info) AudioInfoDialog { info = false }
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
+    val abText = if (S.abA < 0) "A–B repeat" else if (S.abB < 0) "A set " + fmt(S.abA) else "A–B " + fmt(S.abA) + "–" + fmt(S.abB)
+    val onAb: () -> Unit = {
+        if (S.abA < 0) S.abA = S.pos
+        else if (S.abB < 0) { if (S.pos > S.abA + 500) S.abB = S.pos }
+        else { S.abA = -1L; S.abB = -1L }
+    }
+    val speedBox: @Composable (Modifier) -> Unit = { m ->
+        Box(m) {
             Pill("Speed " + S.speed + "x", S.speed != 1f, Modifier.fillMaxWidth(), true) { sm = true }
             DropdownMenu(sm, { sm = false }) {
                 listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { x ->
@@ -532,15 +590,24 @@ fun ExtraRow(kind: String, sub: String) {
                 }
             }
         }
-        Column(Modifier.weight(1f).glass(20.dp).clickable { info = true }.padding(vertical = 7.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            T(if (kind.isEmpty()) "—" else kind, 13.sp, w = FontWeight.Medium, lines = 1)
-            T(sub, 10.sp, 0.7f, lines = 1)
+    }
+    if (Tm.cur.luxe) {
+        // Luxe Gold: two glass buttons, and the audio format as a plain line of text (tap it for the full audio info)
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            speedBox(Modifier.weight(1f))
+            Pill(abText, S.abA >= 0, Modifier.weight(1f), true, onAb)
         }
-        Pill(if (S.abA < 0) "A–B repeat" else if (S.abB < 0) "A set " + fmt(S.abA) else "A–B " + fmt(S.abA) + "–" + fmt(S.abB),
-            S.abA >= 0, Modifier.weight(1f), true) {
-            if (S.abA < 0) S.abA = S.pos
-            else if (S.abB < 0) { if (S.pos > S.abA + 500) S.abB = S.pos }
-            else { S.abA = -1L; S.abB = -1L }
+        Box(Modifier.fillMaxWidth().clickable { info = true }.padding(vertical = 9.dp), Alignment.Center) {
+            T((if (kind.isEmpty()) "—" else kind) + " · " + sub, 10.5.sp, 0.62f, lines = 1, col = Lx.soft, spacing = 1.4.sp)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            speedBox(Modifier.weight(1f))
+            Column(Modifier.weight(1f).glass(20.dp).clickable { info = true }.padding(vertical = 7.dp, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                T(if (kind.isEmpty()) "—" else kind, 13.sp, w = FontWeight.Medium, lines = 1)
+                T(sub, 10.sp, 0.7f, lines = 1)
+            }
+            Pill(abText, S.abA >= 0, Modifier.weight(1f), true, onAb)
         }
     }
 }
@@ -567,7 +634,7 @@ fun LyricsDialog(s: Song, onClose: () -> Unit) {
         if (ls == null) {
             T("Loading…", 14.sp, 0.6f)
         } else if (ls.isEmpty()) {
-            T("No lyrics found for this song. Choose its .lrc file, or pick your lyrics folder once in Settings → Lyrics.", 13.sp, 0.7f)
+            T("No lyrics found. Lyrics stored inside an MP3 are read automatically. Otherwise choose this song's .lrc file, or pick your lyrics folder once in Settings → Lyrics.", 13.sp, 0.7f)
             Spacer(Modifier.height(10.dp))
             Pill("Choose .lrc file") { pick.launch(arrayOf("*/*")) }
         } else {
@@ -623,15 +690,15 @@ fun TagDialog(s: Song, onClose: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayerScreen() {
     val ctx = LocalContext.current
     val p = PlayerHolder.player
     val s = S.cur
     val sc = rememberCoroutineScope()
-    val ox = remember { Animatable(0f) }
     val oy = remember { Animatable(0f) }
-    val appear = remember { Animatable(0.9f) }
+    val appear = remember { Animatable(0.94f) }
     var menu by remember { mutableStateOf(false) }
     var queue by remember { mutableStateOf(false) }
     var pl by remember { mutableStateOf(false) }
@@ -644,9 +711,21 @@ fun PlayerScreen() {
     val shownPos = if (drag >= 0f && S.dur > 0) (drag * S.dur).toLong() else S.pos
     val frac = if (drag >= 0f) drag else if (S.dur > 0) (S.pos.toFloat() / S.dur).coerceIn(0f, 1f) else 0f
     val fav = s != null && S.favs.contains(s.id.toString())
-    val tc = Tm.cur.text
+    val tc = Tm.text
+    val neon = Tm.cur.neon
     val studio = Tm.cur.studio
-    val neon = Tm.cur.neon || studio
+    val luxe = Tm.cur.luxe
+    val byIdAll = remember(S.songs) { S.songs.associateBy { it.id.toString() } }
+    val ni = p.nextMediaItemIndex
+    val nextS = if (ni >= 0 && ni < S.qn) byIdAll[p.getMediaItemAt(ni).mediaId] else null
+    val upNext = if (nextS == null) "End of queue" else nextS.title + (if (nextS.artist.isNotBlank()) " — " + nextS.artist else "")
+    // Spectrum bars behind the controls (follow the real output, fade out when paused)
+    val specOn = Tm.specBg == 1
+    DisposableEffect(specOn) { if (specOn) Fx.specUse(true); onDispose { if (specOn) Fx.specUse(false) } }
+    var stick by remember { mutableIntStateOf(0) }
+    val slvl by animateFloatAsState(if (S.playing) 1f else 0f, tween(700), label = "spec")
+    LaunchedEffect(specOn) { while (specOn) { delay(33); if (S.playing || slvl > 0.01f) stick++ } }
+    val specCols = if (specOn) spectrumColors(rememberArtRim(s)) else null
     val peaks by produceState<FloatArray?>(null, s?.id) {
         value = if (s == null) null else Wave.peek(s.id)
         if (s != null && value == null) value = withContext(Dispatchers.IO) { Wave.load(ctx, s) }
@@ -695,135 +774,156 @@ fun PlayerScreen() {
     if (lyr && s != null) LyricsDialog(s) { lyr = false }
     if (tag && s != null) TagDialog(s) { tag = false }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 10.dp)) {
-        if (neon) {
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                IBtn("chev", 44.dp, 28.dp, tc) { S.screen = 1 }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    T("PLAYING FROM", 11.sp, 0.6f)
-                    T(S.source, 15.sp, lines = 1)
-                }
-                Box {
-                    IBtn("more", 44.dp, 26.dp, tc) { menu = true }
-                    SongMenu(menu, { menu = false }, s, { pl = true }, { lyr = true }, { tag = true }, onDelete)
-                }
+    Column(Modifier.fillMaxSize().drawBehind { val tk = stick; if (specOn) drawSpectrum(Fx.spec, slvl, specCols, Tm.accent) }
+        .statusBarsPadding().padding(horizontal = 10.dp)) {
+        // Top bar
+        Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            IBtn("chev", 44.dp, 28.dp, tc) { S.screen = 1 }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (luxe) T("PLAYING FROM", 10.sp, 1f, w = FontWeight.Medium, col = Lx.label, spacing = 2.5.sp) else T("PLAYING FROM", 10.sp, 0.6f)
+                T(S.source, 14.sp, lines = 1, serif = luxe)
+            }
+            Box {
+                IBtn(if (luxe) "dots" else "more", 44.dp, 26.dp, tc) { menu = true }
+                SongMenu(menu, { menu = false }, s, { pl = true }, { lyr = true }, { tag = true }, onDelete)
             }
         }
-        // Cover carousel: previous and next covers peek from the sides
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 6.dp)) {
-            val cs = minOf(maxWidth * 0.72f, maxHeight)
-            val side = cs * 0.8f
-            val gap = 12.dp
-            val slot = with(LocalDensity.current) { (cs + gap).toPx() }
-            val slotU by rememberUpdatedState(slot)
-            val nextS = remember(S.curId, S.qn, S.songs, S.shuffle, S.rep) {
-                val i = p.nextMediaItemIndex
-                if (i >= 0) S.songs.firstOrNull { it.id.toString() == p.getMediaItemAt(i).mediaId } else null
+        // Cover pager: swipe left/right with native fling physics; neighbours peek from the sides
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).padding(vertical = 2.dp)) {
+            val cs = minOf(maxWidth * (if (luxe) 0.70f else 0.76f), maxHeight)
+            val pad = (maxWidth - cs) / 2
+            val pager = rememberPagerState(initialPage = S.qi.coerceIn(0, maxOf(0, S.qn - 1))) { maxOf(1, S.qn) }
+            val byId = remember(S.songs) { S.songs.associateBy { it.id.toString() } }
+            fun songAt(i: Int): Song? = if (S.qn == 0) null else byId[p.getMediaItemAt(i.coerceIn(0, S.qn - 1)).mediaId]
+            LaunchedEffect(S.qi, S.qn) {
+                if (S.qn > 0) {
+                    val tgt = S.qi.coerceIn(0, S.qn - 1)
+                    if (pager.currentPage != tgt && !pager.isScrollInProgress) {
+                        if (abs(pager.currentPage - tgt) > 2) pager.scrollToPage(tgt) else pager.animateScrollToPage(tgt)
+                    }
+                }
             }
-            val prevS = remember(S.curId, S.qn, S.songs, S.shuffle, S.rep) {
-                val i = p.previousMediaItemIndex
-                if (i >= 0) S.songs.firstOrNull { it.id.toString() == p.getMediaItemAt(i).mediaId } else null
+            LaunchedEffect(pager) {
+                var userDrag = false
+                launch { pager.interactionSource.interactions.collect { if (it is DragInteraction.Start) userDrag = true } }
+                snapshotFlow { pager.isScrollInProgress }.collect { scrolling ->
+                    if (!scrolling && userDrag) {
+                        userDrag = false
+                        val pg = pager.currentPage
+                        if (S.qn > 0 && pg != p.currentMediaItemIndex) p.seekTo(pg, 0L)
+                    }
+                }
             }
-            val nxt by rememberUpdatedState(nextS)
-            val prv by rememberUpdatedState(prevS)
             Box(Modifier.fillMaxSize()
                 .graphicsLayer {
-                    translationX = ox.value
                     translationY = oy.value * 0.6f
-                    val z = (1f - minOf(abs(oy.value) / (slot * 4f), 0.25f)) * appear.value
+                    val z = (1f - minOf(abs(oy.value) / 1200f, 0.25f)) * appear.value
                     scaleX = z; scaleY = z
-                    alpha = 1f - minOf(abs(oy.value) / (slot * 2f), 0.6f)
+                    alpha = 1f - minOf(abs(oy.value) / 600f, 0.6f)
                 }
                 .pointerInput(Unit) {
-                    var axis = 0; var tx = 0f; var ty = 0f
-                    detectDragGestures(
-                        onDragStart = { axis = 0; tx = 0f; ty = 0f },
+                    var acc = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { acc = 0f },
                         onDragEnd = {
-                            if (axis == 1) {
-                                val dir = if (ox.value < 0f) -1f else 1f
-                                val can = if (dir < 0f) nxt != null else prv != null
-                                if (can && abs(ox.value) > slotU * 0.3f) {
-                                    sc.launch {
-                                        ox.animateTo(dir * slotU, tween(160))
-                                        if (dir < 0f) p.seekToNext() else p.seekToPrevious()
-                                        delay(90)
-                                        ox.snapTo(0f)
-                                    }
-                                } else sc.launch { ox.animateTo(0f, spring()) }
-                            } else if (axis == 2) {
-                                if (abs(oy.value) > 90f) {
-                                    val dir = if (oy.value < 0f) -1f else 1f
-                                    sc.launch { oy.animateTo(dir * slotU * 1.5f, tween(220)); S.screen = 1 }
-                                } else sc.launch { oy.animateTo(0f, spring()) }
-                            }
+                            if (abs(acc) > 100f) {
+                                val dir = if (acc < 0f) -1f else 1f
+                                sc.launch { oy.animateTo(dir * 420f, tween(200)); S.screen = 1 }
+                            } else sc.launch { oy.animateTo(0f, spring()) }
                         },
-                        onDragCancel = { sc.launch { ox.animateTo(0f); oy.animateTo(0f) } }
-                    ) { change, d ->
-                        change.consume()
-                        tx += d.x; ty += d.y
-                        if (axis == 0 && abs(tx) + abs(ty) > 14f) axis = if (abs(tx) > abs(ty)) 1 else 2
-                        if (axis == 1) sc.launch { ox.snapTo(ox.value + d.x) }
-                        if (axis == 2) sc.launch { oy.snapTo(oy.value + d.y) }
-                    }
-                }
-                .pointerInput(Unit) { detectTapGestures { S.screen = 1 } },
-                contentAlignment = Alignment.Center) {
-                prevS?.let { Cover(it, 24.dp, Modifier.size(side).offset(x = -(cs / 2 + gap + side / 2)).alpha(0.5f)) }
-                nextS?.let { Cover(it, 24.dp, Modifier.size(side).offset(x = cs / 2 + gap + side / 2).alpha(0.5f)) }
-                Box(Modifier.size(cs)) {
-                    if (Tm.showGlow) {
-                        Box(Modifier.matchParentSize().padding(8.dp).blur(26.dp, BlurredEdgeTreatment.Unbounded)
-                            .background(Brush.sweepGradient(Tm.grad + Tm.grad.first()), RoundedCornerShape(28.dp)))
-                    }
-                    Cover(s, 28.dp, Modifier.fillMaxSize(), Tm.showGlow)
-                    if (!neon) {
-                        Box(Modifier.align(Alignment.BottomStart).padding(10.dp)) { GBtn("star", 40.dp, fav, fav) { toggleFav() } }
-                        Box(Modifier.align(Alignment.BottomEnd).padding(10.dp)) {
-                            GBtn("more", 40.dp) { menu = true }
-                            SongMenu(menu, { menu = false }, s, { pl = true }, { lyr = true }, { tag = true }, onDelete)
+                        onDragCancel = { sc.launch { oy.animateTo(0f, spring()) } }
+                    ) { _, d -> acc += d; sc.launch { oy.snapTo(acc) } }
+                }) {
+                // Glow in the colours of the song's own artwork; cross-fades while swiping between songs
+                if (Tm.artGlow == 1 && S.qn > 0) {
+                    val cp = pager.currentPage
+                    for (gi in (cp - 1)..(cp + 1)) {
+                        if (gi in 0 until S.qn) key(gi) {
+                            ArtGlow(songAt(gi), cs) { (1f - abs(pager.currentPage + pager.currentPageOffsetFraction - gi)).coerceIn(0f, 1f) }
                         }
                     }
                 }
-            }
-        }
-        // Title
-        if (neon) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Crossfade(S.curId, Modifier.weight(1f), label = "title") { id ->
-                    val sg = S.songs.firstOrNull { it.id.toString() == id }
-                    Column {
-                        T(sg?.title ?: "Open Library and pick a song", if (studio) 24.sp else 20.sp, lines = 1, w = if (studio) FontWeight.Medium else FontWeight.Bold)
-                        T(sg?.artist ?: "", 14.sp, 0.6f, lines = 1)
+                HorizontalPager(pager, Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = pad),
+                    pageSize = PageSize.Fixed(cs), pageSpacing = maxOf(12.dp, pad - 8.dp), verticalAlignment = Alignment.CenterVertically) { page ->
+                    val sg = if (S.qn == 0) null else byId[p.getMediaItemAt(page.coerceIn(0, S.qn - 1)).mediaId]
+                    Box(Modifier.size(cs)
+                        .graphicsLayer {
+                            val a = abs((pager.currentPage - page) + pager.currentPageOffsetFraction).coerceIn(0f, 1f)
+                            val z = 1f - 0.2f * a
+                            scaleX = z; scaleY = z; alpha = 1f - 0.7f * a
+                        }
+                        .pointerInput(Unit) { detectTapGestures { S.screen = 1 } }) {
+                        if (Tm.showGlow) {
+                            Box(Modifier.matchParentSize().padding(2.dp).blur(42.dp, BlurredEdgeTreatment.Unbounded)
+                                .background(Brush.sweepGradient(Tm.grad + Tm.grad.first()), RoundedCornerShape(28.dp)))
+                        }
+                        val rimC = if (Tm.artGlow == 1 && !luxe) rememberArtRim(sg) else null
+                        Cover(sg, if (luxe) 18.dp else 28.dp, Modifier.fillMaxSize(), Tm.showGlow, rimC)
                     }
                 }
-                GBtn("star", 44.dp, fav, fav) { toggleFav() }
             }
-        } else {
-            Crossfade(S.curId, label = "title") { id ->
+        }
+        val countText = (if (S.qn == 0) 0 else S.qi + 1).toString() + " / " + S.qn
+        if (luxe) {
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).height(1.dp).background(Lx.gold.copy(0.3f)))
+                T(countText, 13.sp, col = Lx.gold, spacing = 2.sp, lines = 1)
+                Box(Modifier.weight(1f).height(1.dp).background(Lx.gold.copy(0.3f)))
+            }
+        }
+        // Title + favourite
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Crossfade(S.curId, Modifier.weight(1f), label = "title") { id ->
                 val sg = S.songs.firstOrNull { it.id.toString() == id }
-                Column(Modifier.fillMaxWidth().glass(24.dp).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    T(sg?.title ?: "Open Library and pick a song", 16.sp, lines = 1, w = FontWeight.Medium)
-                    T(sg?.artist ?: "", 13.sp, 0.65f, lines = 1)
+                Column {
+                    T(sg?.title ?: "Open Library and pick a song", if (luxe) 23.sp else if (studio) 24.sp else 20.sp, lines = 1,
+                        w = if (luxe) null else FontWeight.Medium, serif = luxe)
+                    T(sg?.artist ?: "", if (luxe) 13.sp else 14.sp, if (luxe) 1f else 0.6f, lines = 1, col = if (luxe) Lx.muted else null)
                 }
+            }
+            if (luxe) Box(Modifier.size(44.dp).bounce { toggleFav() }, Alignment.Center) { Ico("heart", 26.dp, Lx.gold, fav) }
+            else GBtn("star", 44.dp, fav, fav) { toggleFav() }
+        }
+        // Song count, centred
+        if (!luxe) Box(Modifier.fillMaxWidth().padding(top = 6.dp), Alignment.Center) {
+            Box(Modifier.glass(16.dp).bounce { queue = true }.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                T(countText, 12.sp)
             }
         }
         // Seek
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         if (Tm.barSeek) SeekBar(frac, onSeek, Modifier.fillMaxWidth(), onDone)
-        else Waveform(s?.id ?: 0L, frac, onSeek, Modifier.fillMaxWidth().height(if (studio) 64.dp else 52.dp).padding(vertical = 4.dp), peaks, onDone)
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { T(fmt(shownPos), 12.sp, 0.7f); T(fmt(S.dur), 12.sp, 0.7f) }
+        else Waveform(s?.id ?: 0L, frac, onSeek, Modifier.fillMaxWidth().height(if (luxe) 36.dp else if (studio) 64.dp else 48.dp).padding(vertical = 4.dp), peaks, onDone)
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            T(fmt(shownPos), 12.sp, if (luxe) 1f else 0.7f, col = if (luxe) Lx.muted else null)
+            T(fmt(S.dur), 12.sp, if (luxe) 1f else 0.7f, col = if (luxe) Lx.muted else null)
+        }
         // Controls: repeat, previous, play, next, shuffle
         val repKind = listOf("repeat", "repeat", "repeat1")[S.rep]
         val onRep: () -> Unit = {
             S.rep = (S.rep + 1) % 3
             p.repeatMode = listOf(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL, Player.REPEAT_MODE_ONE)[S.rep]
         }
-        if (studio) {
+        if (luxe) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                IBtn(repKind, 36.dp, 22.dp, if (S.rep != 0) Lx.gold else Lx.muted) { onRep() }
+                IBtn("prev", 40.dp, 28.dp, tc) { p.seekToPrevious() }
+                Box(Modifier.size(66.dp).bounce { if (S.playing) p.pause() else p.play() }
+                    .drawBehind {
+                        val r = size.minDimension * 0.95f
+                        drawCircle(Brush.radialGradient(listOf(Lx.gold.copy(0.5f), Color.Transparent), radius = r), radius = r)
+                    }
+                    .background(Lx.gold, CircleShape), Alignment.Center) {
+                    Ico(if (S.playing) "pause" else "play", 30.dp, Color(0xFF1A1408))
+                }
+                IBtn("next", 40.dp, 28.dp, tc) { p.seekToNext() }
+                IBtn("shuffle", 36.dp, 22.dp, if (S.shuffle) Lx.gold else Lx.muted) { S.shuffle = !S.shuffle; p.shuffleModeEnabled = S.shuffle }
+            }
+        } else if (studio) {
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                 GBtn(repKind, 50.dp, S.rep != 0) { onRep() }
                 GBtn("prev", 58.dp) { p.seekToPrevious() }
-                Box(Modifier.size(80.dp).glass(40.dp, true).border(3.dp, Color(0xFFCFCFD4), CircleShape)
-                    .clickable { if (S.playing) p.pause() else p.play() }, Alignment.Center) {
+                Box(Modifier.size(80.dp).bounce { if (S.playing) p.pause() else p.play() }.glass(40.dp, true).border(3.dp, Color(0xFFCFCFD4), CircleShape), Alignment.Center) {
                     Ico(if (S.playing) "pause" else "play", 40.dp, tc)
                 }
                 GBtn("next", 58.dp) { p.seekToNext() }
@@ -846,23 +946,33 @@ fun PlayerScreen() {
                 GBtn("shuffle", 46.dp, S.shuffle) { S.shuffle = !S.shuffle; p.shuffleModeEnabled = S.shuffle }
             }
         }
-        // -10s  [ 51 / 832 ]  +10s
-        val qText = (if (S.qn == 0) 0 else S.qi + 1).toString() + " / " + S.qn
-        if (studio) {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp).glass(28.dp).height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).fillMaxHeight().clickable { p.seekTo((p.currentPosition - 10000).coerceAtLeast(0)) }, Alignment.Center) { T("« 10s", 15.sp) }
-                Box(Modifier.width(1.dp).height(30.dp).background(tc.copy(0.25f)))
-                Box(Modifier.weight(1f).fillMaxHeight().clickable { queue = true }, Alignment.Center) { T(qText, 15.sp) }
-                Box(Modifier.width(1.dp).height(30.dp).background(tc.copy(0.25f)))
-                Box(Modifier.weight(1f).fillMaxHeight().clickable { p.seekTo(p.currentPosition + 10000) }, Alignment.Center) { T("10s »", 15.sp) }
+        // -10s | queue | +10s  (Luxe Gold: UP NEXT shows the next song)
+        if (luxe) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp).glass(24.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.width(56.dp).fillMaxHeight().bounce { p.seekTo((p.currentPosition - 10000).coerceAtLeast(0)) },
+                    Arrangement.Center, Alignment.CenterVertically) { Ico("rew", 20.dp, tc); T("10", 12.sp, 0.9f) }
+                Box(Modifier.width(1.dp).height(24.dp).background(Lx.gold.copy(0.18f)))
+                Column(Modifier.weight(1f).fillMaxHeight().bounce { queue = true }.padding(horizontal = 8.dp), Arrangement.Center, Alignment.CenterHorizontally) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Ico("queue", 12.dp, Lx.gold)
+                        Spacer(Modifier.width(4.dp))
+                        T("UP NEXT", 9.5.sp, col = Lx.gold, w = FontWeight.SemiBold, spacing = 1.5.sp, lines = 1)
+                    }
+                    T(upNext, 11.5.sp, lines = 1, mod = Modifier.padding(top = 3.dp))
+                }
+                Box(Modifier.width(1.dp).height(24.dp).background(Lx.gold.copy(0.18f)))
+                Row(Modifier.width(56.dp).fillMaxHeight().bounce { p.seekTo(p.currentPosition + 10000) },
+                    Arrangement.Center, Alignment.CenterVertically) { T("10", 12.sp, 0.9f); Ico("ff", 20.dp, tc) }
             }
         } else {
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                GBtn("rew", 42.dp) { p.seekTo((p.currentPosition - 10000).coerceAtLeast(0)) }
-                Box(Modifier.glass(18.dp).clickable { queue = true }.padding(horizontal = 24.dp, vertical = 9.dp)) {
-                    T(qText, 14.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp).glass(24.dp).height(46.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).fillMaxHeight().clickable { p.seekTo((p.currentPosition - 10000).coerceAtLeast(0)) }, Alignment.Center) { T("« 10s", 13.sp, 0.9f) }
+                Box(Modifier.width(1.dp).height(22.dp).background(tc.copy(0.25f)))
+                Box(Modifier.weight(1.2f).fillMaxHeight().clickable { queue = true }, Alignment.Center) {
+                    Ico("queue", 24.dp, tc)
                 }
-                GBtn("ff", 42.dp) { p.seekTo(p.currentPosition + 10000) }
+                Box(Modifier.width(1.dp).height(22.dp).background(tc.copy(0.25f)))
+                Box(Modifier.weight(1f).fillMaxHeight().clickable { p.seekTo(p.currentPosition + 10000) }, Alignment.Center) { T("10s »", 13.sp, 0.9f) }
             }
         }
         // Speed | file type | A-B repeat
@@ -899,15 +1009,14 @@ fun Library() {
         "added" -> S.songs.sortedByDescending { it.added }.take(100)
         "most" -> S.songs.filter { (S.counts[it.id] ?: 0) > 0 }.sortedByDescending { S.counts[it.id] ?: 0 }.take(100)
         "played" -> S.recent.mapNotNull { rid -> S.songs.firstOrNull { it.id == rid } }
-        "never" -> S.songs.filter { (S.counts[it.id] ?: 0) == 0 }.sortedBy { it.title.lowercase() }
         else -> null
     }
 
     fun build(id: String): List<Item> {
         val o = open
-        if (o != null) return o.mapIndexed { i, s -> Item(s, s.title, s.artist) { S.play(o, i, openName) }.also { it.isSong = true } }
+        if (o != null) return o.mapIndexed { i, s -> Item(s, s.title, s.artist, true) { S.play(o, i, openName) } }
         val l = songsOf(id)
-        if (l != null) return l.mapIndexed { i, s -> Item(s, s.title, s.artist) { S.play(l, i, S.tabName(id)) }.also { it.isSong = true } }
+        if (l != null) return l.mapIndexed { i, s -> Item(s, s.title, s.artist, true) { S.play(l, i, S.tabName(id)) } }
         val groups: List<Pair<String, List<Song>>> = when (id) {
             "folders" -> sorted.groupBy { it.folder }.toList().sortedBy { it.first.lowercase() }
             "albums" -> sorted.groupBy { it.album }.toList().sortedBy { it.first.lowercase() }
@@ -917,24 +1026,28 @@ fun Library() {
     }
 
     val count = remember(cur, open, sorted, S.favs, S.counts, S.recent, S.playlists, S.songs) { build(cur).size }
+    val srcName = if (open != null) openName else S.tabName(cur)
+    fun curList(): List<Song> = open ?: songsOf(cur) ?: sorted
 
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 10.dp)
         .pinch { z -> if (z < 0.85f) S.chooseGrid(false) else if (z > 1.18f) S.chooseGrid(true) }) {
-        val curSongs: List<Song>? = open ?: songsOf(cur)
-        val listName = if (open != null) openName else S.tabName(cur)
-        val unit = if (cur == "folders" || cur == "albums" || cur == "playlists") " items" else " songs"
-        ScreenTitle("Library", (if (open != null) openName + " · " else "") + count.toString() + (if (open != null) " songs" else unit)) {
-            if (curSongs != null && curSongs.isNotEmpty()) {
-                GBtn("shuffle", 40.dp) {
-                    PlayerHolder.player.shuffleModeEnabled = true; S.shuffle = true
-                    S.play(curSongs, 0, listName)
-                }
-                Spacer(Modifier.width(8.dp))
-                GBtn("play", 40.dp, true) { S.play(curSongs, 0, listName) }
-                Spacer(Modifier.width(8.dp))
+        // Header: title, count and quick actions
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                T("Library", 30.sp, w = FontWeight.Medium)
+                T(if (open != null) openName else count.toString() + (if (cur == "folders" || cur == "albums" || cur == "playlists") " items" else " songs"), 14.sp, 0.6f, lines = 1)
             }
+            Box(Modifier.size(46.dp).bounce { S.screen = 3 }.glass(23.dp), Alignment.Center) { NavIcon(3, false) }
+            Spacer(Modifier.width(8.dp))
+            GBtn("shuffle", 46.dp) {
+                val l = curList()
+                if (l.isNotEmpty()) { PlayerHolder.player.shuffleModeEnabled = true; S.shuffle = true; S.play(l, 0, srcName) }
+            }
+            Spacer(Modifier.width(8.dp))
+            GBtn("play", 46.dp) { val l = curList(); if (l.isNotEmpty()) S.play(l, 0, srcName) }
+            Spacer(Modifier.width(8.dp))
             Box {
-                GBtn("more", 40.dp) { menu = true }
+                GBtn("more", 46.dp) { menu = true }
                 DropdownMenu(menu, { menu = false }) {
                     sortNames.forEachIndexed { i, n ->
                         MI((if (S.sortKey == i) "✓  " else "      ") + n) { S.setSort(i, S.asc); menu = false }
@@ -944,22 +1057,24 @@ fun Library() {
                     MI((if (!S.asc) "✓  " else "      ") + "Descending") { S.setSort(S.sortKey, false); menu = false }
                     HorizontalDivider()
                     MI(if (S.grid) "List view" else "Grid view") { S.chooseGrid(!S.grid); menu = false }
-                    MI("Shuffle all") {
-                        PlayerHolder.player.shuffleModeEnabled = true; S.shuffle = true
-                        if (sorted.isNotEmpty()) S.play(sorted, 0, "All songs"); menu = false
-                    }
                     MI("Rescan library") { S.songs = loadSongs(ctx); menu = false }
                 }
             }
         }
-        // Tab chips: tap to switch, long-press a tab and drag to change its order
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
+        // Tab chips: tap to switch, long-press a chip and drag to change its order
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tabs.forEach { id ->
                 key(id) {
                     var dx by remember { mutableFloatStateOf(0f) }
                     var lifted by remember { mutableStateOf(false) }
-                    Chip(S.tabName(id), cur == id, Modifier
-                        .graphicsLayer { val z = if (lifted) 1.12f else 1f; scaleX = z; scaleY = z; alpha = if (lifted) 0.75f else 1f }
+                    val sel = cur == id
+                    val a by animateFloatAsState(if (sel) 1f else 0f, tween(220), label = "chip")
+                    val shape = RoundedCornerShape(22.dp * Tm.radiusMul)
+                    Box(Modifier
+                        .graphicsLayer { val z = if (lifted) 1.1f else 1f; scaleX = z; scaleY = z; alpha = if (lifted) 0.75f else 1f }
+                        .glass(22.dp)
+                        .background(Tm.accent.copy(0.25f * a)).border(1.5.dp, Tm.accent.copy(a), shape)
+                        .clickable { tabId = id; open = null }
                         .then(if (id != "all") Modifier.pointerInput(id) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { lifted = true; dx = 0f },
@@ -970,17 +1085,21 @@ fun Library() {
                                 dx += d.x
                                 if (dx > 160f) { S.moveVisible(id, 1); dx = 0f } else if (dx < -160f) { S.moveVisible(id, -1); dx = 0f }
                             }
-                        } else Modifier)) { tabId = id; open = null }
+                        } else Modifier)
+                        .padding(horizontal = 18.dp, vertical = 10.dp), Alignment.Center) {
+                        T(S.tabName(id), 15.sp, if (sel) 1f else 0.7f, lines = 1, w = if (sel) FontWeight.Medium else null)
+                    }
                 }
             }
         }
         if (open != null || cur == "playlists") {
-            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
-                if (open != null) Chip("‹ Back", false) { open = null }
-                if (cur == "playlists" && open == null) Chip("+ New playlist", false) { newPl = true }
-                if (cur == "playlists" && open != null && S.playlists.containsKey(openName)) Chip("Delete playlist", false) { S.delPl(openName); open = null }
+            Row(Modifier.fillMaxWidth().height(36.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                T(if (open != null) "‹  Back" else "", 14.sp, 0.8f, Modifier.clickable { open = null }.padding(horizontal = 6.dp))
+                if (cur == "playlists" && open == null) T("+ New playlist", 14.sp, 0.9f, Modifier.clickable { newPl = true }.padding(horizontal = 8.dp))
+                if (cur == "playlists" && open != null && S.playlists.containsKey(openName))
+                    T("Delete playlist", 14.sp, 0.9f, Modifier.clickable { S.delPl(openName); open = null }.padding(horizontal = 8.dp))
             }
-        }
+        } else Spacer(Modifier.height(8.dp))
         Box(Modifier.weight(1f).fillMaxWidth().swipeTabs(cur,
             { if (ti < tabs.size - 1) { tabId = tabs[ti + 1]; open = null } },
             { if (ti > 0) { tabId = tabs[ti - 1]; open = null } })) {
@@ -1001,7 +1120,7 @@ fun SearchScreen() {
         val res = remember(q, S.songs) {
             if (q.isBlank()) emptyList() else S.songs.filter { it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true) }
         }
-        ItemsView(res.mapIndexed { i, s -> Item(s, s.title, s.artist) { S.play(res, i, "Search") } }, false)
+        ItemsView(res.mapIndexed { i, s -> Item(s, s.title, s.artist, true) { S.play(res, i, "Search") } }, false)
     }
 }
 
@@ -1157,16 +1276,14 @@ fun EqScreen() {
         ScreenTitle("Equalizer", listOf("Graphic and parametric EQ with live spectrum", "3D, limiter, compressor, ReplayGain and more", "Reverb")[tab])
         Row(Modifier.fillMaxWidth().glass(30.dp).padding(4.dp)) {
             listOf("Equalizer", "Sound", "Reverb").forEachIndexed { i, n ->
+                val sel = tab == i
+                val a by animateFloatAsState(if (sel) 1f else 0f, tween(220), label = "eqt")
                 val shape = RoundedCornerShape(26.dp)
-                Box(Modifier.weight(1f).clip(shape)
-                    .background(if (tab == i) Tm.accent.copy(0.2f) else Color.Transparent)
-                    .then(if (tab == i) Modifier.border(1.dp, Tm.accent.copy(0.8f), shape) else Modifier)
-                    .clickable { tab = i }.padding(vertical = 11.dp), Alignment.Center) {
-                    T(n, 15.sp, if (tab == i) 1f else 0.65f, w = if (tab == i) FontWeight.Medium else null)
-                }
+                Box(Modifier.weight(1f).clip(shape).background(Tm.accent.copy(0.2f * a)).border(1.dp, Tm.accent.copy(0.8f * a), shape)
+                    .clickable { tab = i }.padding(vertical = 12.dp), Alignment.Center) { T(n, 15.sp, if (sel) 1f else 0.7f, w = if (sel) FontWeight.Medium else null) }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
         Box(Modifier.weight(1f).fillMaxWidth().swipeTabs(tab, { if (tab < 2) tab += 1 }, { if (tab > 0) tab -= 1 })) {
             AnimatedContent(tab, transitionSpec = {
                 if (targetState > initialState) (slideInHorizontally { it } + fadeIn()) togetherWith (slideOutHorizontally { -it } + fadeOut())
@@ -1181,24 +1298,25 @@ fun EqScreen() {
 }
 
 @Composable
-fun Group(title: String, sub: String, content: @Composable ColumnScope.() -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).glass(24.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                T(title, 17.sp, w = FontWeight.Medium)
-                T(sub, 12.sp, 0.55f, lines = 1)
-            }
-            Box(Modifier.graphicsLayer { rotationZ = if (open) 180f else 0f }) { Ico("chev", 24.dp, Tm.cur.text) }
+fun ColorPick(label: String, c: Color, onChange: (Color) -> Unit) {
+    val hsv = remember(c) { FloatArray(3).also { android.graphics.Color.colorToHSV(c.toArgb(), it) } }
+    T(label, 14.sp, 0.9f)
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf(0xFF000000, 0xFFFFFFFF, 0xFF0B0B10, 0xFF1E1B4B, 0xFF0B3D2A, 0xFF4A0072, 0xFFB5367A, 0xFFFF7A1A, 0xFFFFD166, 0xFF34D399, 0xFF38BDF8, 0xFFF7F1EA).forEach { v ->
+            Box(Modifier.size(34.dp).clip(CircleShape).background(Color(v))
+                .border(if (c == Color(v)) 3.dp else 1.dp, Tm.text, CircleShape).clickable { onChange(Color(v)) })
         }
-        if (open) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
+    SliderRow("Hue", hsv[0].toInt().toString() + "°", hsv[0], 0f, 360f) { onChange(Color.hsv(it, maxOf(hsv[1], 0.5f), maxOf(hsv[2], 0.35f))) }
+    SliderRow("Saturation", (hsv[1] * 100).toInt().toString() + "%", hsv[1], 0f, 1f) { onChange(Color.hsv(hsv[0], it, hsv[2])) }
+    SliderRow("Brightness", (hsv[2] * 100).toInt().toString() + "%", hsv[2], 0f, 1f) { onChange(Color.hsv(hsv[0], hsv[1], it)) }
 }
 
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
     val sc = rememberCoroutineScope()
+    val ver = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" } catch (_: Exception) { "" } }
     var hue by remember { mutableFloatStateOf(300f) }
     var msg by remember { mutableStateOf("") }
     var lrcMsg by remember { mutableStateOf(Lyrics.count().toString() + " lyrics files indexed") }
@@ -1225,10 +1343,52 @@ fun SettingsScreen() {
             if (t != null && Backup.import(S.prefs, t)) (ctx as? Activity)?.recreate() else msg = "Could not read this backup file"
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 14.dp).verticalScroll(rememberScrollState())) {
-        T("Settings", 26.sp, w = FontWeight.Medium, mod = Modifier.padding(vertical = 10.dp))
+    val pages = listOf(
+        Triple("theme", "Theme", "Themes, background, accent, corners, glow"),
+        Triple("wallpaper", "Wallpaper", "Photo, blur, dim, card transparency"),
+        Triple("player", "Player", "Seek style, sleep fade-out"),
+        Triple("library", "Library", "Tabs, order, default view and sort"),
+        Triple("audio", "Audio", "Crossfade, Replay Gain, output EQ, focus"),
+        Triple("lyrics", "Lyrics", "Synced lyrics from .lrc files or the song itself"),
+        Triple("earbuds", "Earbuds", "Bluetooth codec info"),
+        Triple("backup", "Backup & restore", "Save or load all your settings"),
+        Triple("about", "About", "Version and licences")
+    )
+    AnimatedContent(S.settingsPage, transitionSpec = {
+        if (targetState.isNotEmpty()) (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 3 } + fadeOut())
+        else (slideInHorizontally { -it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { it / 3 } + fadeOut())
+    }, label = "setpage") { pg ->
+        if (pg.isEmpty()) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 14.dp).verticalScroll(rememberScrollState())) {
+                T("Settings", 28.sp, w = FontWeight.Medium, mod = Modifier.padding(vertical = 10.dp))
+                pages.forEach { (id, title, sub) ->
+                    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).bounce { S.settingsPage = id }.glass(24.dp).padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            T(title, 17.sp, w = FontWeight.Medium)
+                            T(sub, 12.sp, 0.55f, lines = 1)
+                        }
+                        Box(Modifier.graphicsLayer { rotationZ = -90f }) { Ico("chev", 24.dp, Tm.text) }
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+            }
+        } else {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 14.dp)) {
+                Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.graphicsLayer { rotationZ = 90f }) { IBtn("chev", 44.dp, 28.dp, Tm.text) { S.settingsPage = "" } }
+                    T(pages.first { it.first == pg }.second, 22.sp, w = FontWeight.Medium)
+                }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (pg) {
 
-        Group("Theme", "Themes, accent colour, corners, cover glow") {
+                "theme" -> {
+            T("Background", 14.sp, 0.9f)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                listOf("Theme", "Solid", "Gradient").forEachIndexed { i, n -> Pill(n, Tm.bgMode == i, Modifier.weight(1f), true) { Tm.bgMode = i; S.saveLook() } }
+            }
+            if (Tm.bgMode != 0) ColorPick(if (Tm.bgMode == 2) "Gradient colour 1" else "Background colour", Tm.bg1) { Tm.bg1 = it; S.saveLook() }
+            if (Tm.bgMode == 2) ColorPick("Gradient colour 2", Tm.bg2) { Tm.bg2 = it; S.saveLook() }
             Tm.themes.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { th ->
@@ -1263,12 +1423,21 @@ fun SettingsScreen() {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 listOf("Auto", "On", "Off").forEachIndexed { i, n -> Pill(n, Tm.glow == i, Modifier.weight(1f), true) { Tm.glow = i; S.saveLook() } }
             }
+            T("Song-art glow", 14.sp, 0.9f)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                listOf("On", "Off").forEachIndexed { i, n -> Pill(n, (Tm.artGlow == 1) == (i == 0), Modifier.weight(1f), true) { Tm.artGlow = if (i == 0) 1 else 0; S.saveLook() } }
+            }
+            if (Tm.artGlow == 1) SliderRow("Glow range", (Tm.glowSize * 100f).toInt().toString() + "%", Tm.glowSize, 0.5f, 1.6f) { Tm.glowSize = it; S.saveLook() }
+            T("Spectrum bars behind the player", 14.sp, 0.9f)
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+                listOf("On", "Off").forEachIndexed { i, n -> Pill(n, (Tm.specBg == 1) == (i == 0), Modifier.weight(1f), true) { Tm.specBg = if (i == 0) 1 else 0; S.saveLook() } }
+            }
             Pill("Reset customization", false, Modifier.fillMaxWidth()) {
-                Tm.accOverride = null; Tm.glassMul = 1f; Tm.radiusMul = 1f; Tm.glow = 0; Tm.seek = 0; S.saveLook()
+                Tm.accOverride = null; Tm.glassMul = 1f; Tm.radiusMul = 1f; Tm.glow = 0; Tm.seek = 0; Tm.bgMode = 0; Tm.artGlow = 1; Tm.glowSize = 1f; Tm.specBg = 1; S.saveLook()
             }
         }
 
-        Group("Wallpaper", "Photo, blur, dim, card transparency") {
+                "wallpaper" -> {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill("Choose photo") { wallL.launch(arrayOf("image/*")) }
                 Pill("Remove") { S.clearWall() }
@@ -1282,7 +1451,7 @@ fun SettingsScreen() {
             T("0% makes cards fully clear. 50% is the normal look.", 12.sp, 0.55f)
         }
 
-        Group("Player", "Seek style, sleep fade-out") {
+                "player" -> {
             T("Seek style", 14.sp, 0.9f)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 listOf("Auto", "Waveform", "Bar").forEachIndexed { i, n -> Pill(n, Tm.seek == i, Modifier.weight(1f), true) { Tm.seek = i; S.saveLook() } }
@@ -1293,7 +1462,7 @@ fun SettingsScreen() {
             }
         }
 
-        Group("Library", "Tabs, order, default view and sort") {
+                "library" -> {
             T("Tabs (All Songs is always first). Long-press a tab in Library and drag to reorder.", 12.sp, 0.6f)
             S.tabOrder.forEachIndexed { i, id ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1321,7 +1490,7 @@ fun SettingsScreen() {
             Pill("Rescan library", false, Modifier.fillMaxWidth()) { S.songs = loadSongs(ctx) }
         }
 
-        Group("Audio", "Crossfade, original sound, output EQ, focus") {
+                "audio" -> {
             SliderRow("Crossfade", PlayerHolder.crossfade.intValue.toString() + " sec", PlayerHolder.crossfade.intValue.toFloat(), 0f, 12f) {
                 PlayerHolder.crossfade.intValue = it.toInt(); S.prefs.edit().putInt("cf", it.toInt()).apply()
             }
@@ -1343,20 +1512,20 @@ fun SettingsScreen() {
             }
         }
 
-        Group("Lyrics", "Synced lyrics from your .lrc files") {
+                "lyrics" -> {
             T("Pick the folder that holds your .lrc files once. Lyrics are matched by file name and shown from the ⋮ menu on the player.", 13.sp, 0.7f)
             Pill("Choose lyrics folder", false, Modifier.fillMaxWidth()) { treeL.launch(null) }
             T(lrcMsg, 12.sp, 0.6f)
         }
 
-        Group("Earbuds", "Bluetooth codec info") {
+                "earbuds" -> {
             T("Bluetooth codecs such as LDAC or LHDC are chosen by Android, not by apps. Pick one in Developer options under 'Bluetooth audio codec'. It works only if your phone and earbuds both support it.", 13.sp, 0.7f)
             Pill("Open Developer options", false, Modifier.fillMaxWidth()) {
                 try { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) } catch (_: Exception) {}
             }
         }
 
-        Group("Backup & restore", "Save or load all your settings") {
+                "backup" -> {
             T("Saves themes, equalizer, playlists, favourites and play counts in one file. Playlists and favourites match songs by this phone's library, so restore on the same phone.", 12.sp, 0.6f)
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
                 Pill("Export", false, Modifier.weight(1f)) { expL.launch("SahilStudioPlayer-backup.json") }
@@ -1365,10 +1534,15 @@ fun SettingsScreen() {
             if (msg.isNotEmpty()) T(msg, 13.sp, 0.8f)
         }
 
-        Group("About", "Sahil Studio Player 2.0") {
-            T("Sahil Studio Player 2.0", 15.sp)
+                "about" -> {
+            T("Sahil Studio Player", 15.sp)
+            T("Version " + ver, 13.sp, 0.7f)
             T("Built with Jetpack Compose and AndroidX Media3 (Apache License 2.0).", 12.sp, 0.6f)
         }
-        Spacer(Modifier.height(20.dp))
+                    }
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+        }
     }
 }

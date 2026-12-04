@@ -74,10 +74,112 @@ object Lyrics {
         return out.sortedBy { it.ms }
     }
 
+    private fun u32(b: ByteArray, o: Int) = ((b[o].toInt() and 0xff) shl 24) or ((b[o + 1].toInt() and 0xff) shl 16) or
+        ((b[o + 2].toInt() and 0xff) shl 8) or (b[o + 3].toInt() and 0xff)
+    private fun syncsafe(b: ByteArray, o: Int) = ((b[o].toInt() and 0x7f) shl 21) or ((b[o + 1].toInt() and 0x7f) shl 14) or
+        ((b[o + 2].toInt() and 0x7f) shl 7) or (b[o + 3].toInt() and 0x7f)
+
+    private fun readFully(ins: java.io.InputStream, buf: ByteArray, len: Int): Int {
+        var n = 0
+        while (n < len) { val r = ins.read(buf, n, len - n); if (r < 0) break; n += r }
+        return n
+    }
+
+    private fun decode(b: ByteArray, from: Int, to: Int, enc: Int): String {
+        if (to <= from) return ""
+        val cs = when (enc) { 0 -> Charsets.ISO_8859_1; 1 -> Charsets.UTF_16; 2 -> Charsets.UTF_16BE; else -> Charsets.UTF_8 }
+        return String(b, from, to - from, cs)
+    }
+
+    /** Index just after the string terminator found at or after `from`. */
+    private fun after(b: ByteArray, from: Int, end: Int, enc: Int): Int {
+        var i = from
+        if (enc == 1 || enc == 2) {
+            while (i + 1 < end) { if (b[i].toInt() == 0 && b[i + 1].toInt() == 0) return i + 2; i += 2 }
+            return end
+        }
+        while (i < end) { if (b[i].toInt() == 0) return i + 1; i++ }
+        return end
+    }
+
+    private fun uslt(b: ByteArray, s: Int, size: Int): List<Line>? {
+        if (size < 5) return null
+        val enc = b[s].toInt()
+        val end = s + size
+        val textStart = after(b, s + 4, end, enc)
+        val text = decode(b, textStart, end, enc).replace("\u0000", "").trim()
+        if (text.isEmpty()) return null
+        return parse(text).ifEmpty { null }
+    }
+
+    private fun sylt(b: ByteArray, s: Int, size: Int): List<Line>? {
+        if (size < 8) return null
+        val enc = b[s].toInt()
+        val fmt = b[s + 4].toInt()
+        val end = s + size
+        var i = after(b, s + 6, end, enc)
+        val out = ArrayList<Line>()
+        while (i < end) {
+            val te = after(b, i, end, enc)
+            if (te + 4 > end) break
+            val tEnd = if (enc == 1 || enc == 2) te - 2 else te - 1
+            val text = decode(b, i, maxOf(i, tEnd), enc).trim()
+            val t = u32(b, te).toLong() and 0xffffffffL
+            val ms = if (fmt == 2) t else t * 26L
+            if (text.isNotEmpty()) out.add(Line(ms, text))
+            i = te + 4
+        }
+        return if (out.isEmpty()) null else out.sortedBy { it.ms }
+    }
+
+    private fun id3(b: ByteArray, n: Int, ver: Int, flags: Int): List<Line>? {
+        var pos = 0
+        if ((flags and 0x40) != 0 && n >= 4) pos = if (ver == 4) syncsafe(b, 0) else u32(b, 0) + 4
+        val idLen = if (ver == 2) 3 else 4
+        val hdr = if (ver == 2) 6 else 10
+        var us: List<Line>? = null
+        var sy: List<Line>? = null
+        while (pos + hdr <= n) {
+            if (b[pos].toInt() == 0) break
+            val id = String(b, pos, idLen, Charsets.ISO_8859_1)
+            val fs = when (ver) {
+                2 -> ((b[pos + 3].toInt() and 0xff) shl 16) or ((b[pos + 4].toInt() and 0xff) shl 8) or (b[pos + 5].toInt() and 0xff)
+                4 -> syncsafe(b, pos + 4)
+                else -> u32(b, pos + 4)
+            }
+            val st = pos + hdr
+            if (fs <= 0 || st + fs > n) break
+            if (id == "USLT" || id == "ULT") us = uslt(b, st, fs) ?: us
+            if (id == "SYLT" || id == "SLT") sy = sylt(b, st, fs) ?: sy
+            pos = st + fs
+        }
+        return sy ?: us
+    }
+
+    /** Lyrics stored inside the MP3 file itself (ID3 USLT / SYLT frames). */
+    fun embedded(c: Context, s: Song): List<Line>? = try {
+        c.contentResolver.openInputStream(s.uri)?.use { ins ->
+            val h = ByteArray(10)
+            if (readFully(ins, h, 10) < 10 || h[0] != 0x49.toByte() || h[1] != 0x44.toByte() || h[2] != 0x33.toByte()) null
+            else {
+                val size = syncsafe(h, 6)
+                if (size <= 0 || size > 16_000_000) null
+                else {
+                    val buf = ByteArray(size)
+                    val n = readFully(ins, buf, size)
+                    id3(buf, n, h[3].toInt(), h[5].toInt() and 0xff)
+                }
+            }
+        }
+    } catch (_: Exception) { null }
+
+    /** Order: .lrc file you attached, .lrc found in your lyrics folder, then lyrics embedded in the file. */
     fun read(c: Context, s: Song, manual: String?): List<Line>? {
-        val u = manual ?: map[s.file.substringBeforeLast('.').lowercase()] ?: map[s.title.lowercase()] ?: return null
-        return try {
-            c.contentResolver.openInputStream(Uri.parse(u))?.bufferedReader()?.use { parse(it.readText()) }
-        } catch (_: Exception) { null }
+        val u = manual ?: map[s.file.substringBeforeLast('.').lowercase()] ?: map[s.title.lowercase()]
+        if (u != null) {
+            val l = try { c.contentResolver.openInputStream(Uri.parse(u))?.bufferedReader()?.use { parse(it.readText()) } } catch (_: Exception) { null }
+            if (!l.isNullOrEmpty()) return l
+        }
+        return embedded(c, s)
     }
 }

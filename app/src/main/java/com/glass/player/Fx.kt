@@ -69,7 +69,10 @@ object Fx {
     @Volatile var snap = Snap2(0, 10, FloatArray(10), emptyList(), true, -0.3f, 50f, false, -24f, 3f, 10f, 150f, 0f, false, 0.5f, 0f, 0f)
     @Volatile var gr = 0f
     @Volatile var cgr = 0f
-    @Volatile var specWanted = false
+    @Volatile var specUsers = 0
+    val specWanted: Boolean get() = specUsers > 0
+    /** Screens that draw the spectrum call this with true when they appear and false when they leave. */
+    fun specUse(on: Boolean) { specUsers = max(0, specUsers + (if (on) 1 else -1)) }
     val spec = FloatArray(32)
 
     private lateinit var sp: SharedPreferences

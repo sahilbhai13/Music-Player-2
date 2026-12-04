@@ -42,7 +42,7 @@ fun FxGraph() {
     val resp = remember(ver) { Fx.response(100) }
     val lim = remember(resp) { maxOf(12f, resp.maxOf { abs(it) }) }
     var tick by remember { mutableIntStateOf(0) }
-    DisposableEffect(Unit) { Fx.specWanted = true; onDispose { Fx.specWanted = false } }
+    DisposableEffect(Unit) { Fx.specUse(true); onDispose { Fx.specUse(false) } }
     LaunchedEffect(Unit) { while (true) { delay(40); tick++ } }
     val ac = Tm.accent
     val tx = Tm.cur.text

@@ -3,6 +3,18 @@ package com.glass.player
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -42,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -59,7 +72,7 @@ fun Modifier.glass(r: Dp = 24.dp, strong: Boolean = false): Modifier {
     val s = RoundedCornerShape(r * Tm.radiusMul)
     val k = (if (strong) 1.4f else 1f) * Tm.glassMul
     val fill = Brush.verticalGradient(t.tint.map { it.copy(alpha = (it.alpha * k).coerceIn(0f, 1f)) })
-    val rc = if (t.studio && strong) Color(0xFF8E8E93) else t.rim
+    val rc = if (t.studio && strong) Color(0xFF8E8E93) else if (t.luxe && strong) t.accent.copy(0.55f) else t.rim
     val rim = if (t.flat) Brush.verticalGradient(listOf(rc, rc))
     else Brush.verticalGradient(listOf(t.rim.copy(0.75f), t.rim.copy(0.12f), t.rim.copy(0.35f)))
     return this.clip(s).background(fill, s).border(if (t.studio) 1.5.dp else 1.dp, rim, s)
@@ -83,9 +96,10 @@ fun Modifier.swipeTabs(key: Any, next: () -> Unit, prev: () -> Unit): Modifier =
 }
 
 @Composable
-fun T(s: String, size: TextUnit = 15.sp, a: Float = 1f, mod: Modifier = Modifier, lines: Int = Int.MAX_VALUE, w: FontWeight? = null) =
-    Text(s, modifier = mod, color = Tm.cur.text.copy(alpha = a), fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, fontWeight = w,
-        fontFamily = if (Tm.cur.studio) StudioFont else null)
+fun T(s: String, size: TextUnit = 15.sp, a: Float = 1f, mod: Modifier = Modifier, lines: Int = Int.MAX_VALUE, w: FontWeight? = null,
+      serif: Boolean = false, col: Color? = null, spacing: TextUnit = TextUnit.Unspecified) =
+    Text(s, modifier = mod, color = (col ?: Tm.text).copy(alpha = a), fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, fontWeight = w,
+        letterSpacing = spacing, fontFamily = if (serif) FontFamily.Serif else if (Tm.cur.studio) StudioFont else null)
 
 private fun tri(w: Float, a: Float, b: Float, c: Float, d: Float, e: Float, f: Float): Path = Path().apply {
     moveTo(w * a, w * b); lineTo(w * c, w * d); lineTo(w * e, w * f); close()
@@ -171,6 +185,21 @@ fun Ico(kind: String, dp: Dp, tint: Color, filled: Boolean = false) {
             "down" -> scale(1f, -1f, Offset(w / 2, w / 2)) {
                 drawPath(thumbPath(w), tint, style = if (filled) Fill else Stroke(sw * 0.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
+            "heart" -> {
+                val u = w / 24f
+                val hp = Path().apply {
+                    moveTo(12f * u, 20.5f * u)
+                    cubicTo(12f * u, 20.5f * u, 3f * u, 14.5f * u, 3f * u, 8.5f * u)
+                    cubicTo(3f * u, 5.5f * u, 5.4f * u, 3.5f * u, 8f * u, 3.5f * u)
+                    cubicTo(9.8f * u, 3.5f * u, 11.3f * u, 4.5f * u, 12f * u, 6f * u)
+                    cubicTo(12.7f * u, 4.5f * u, 14.2f * u, 3.5f * u, 16f * u, 3.5f * u)
+                    cubicTo(18.6f * u, 3.5f * u, 21f * u, 5.5f * u, 21f * u, 8.5f * u)
+                    cubicTo(21f * u, 14.5f * u, 12f * u, 20.5f * u, 12f * u, 20.5f * u)
+                    close()
+                }
+                drawPath(hp, tint, style = if (filled) Fill else Stroke(sw * 0.8f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            "dots" -> for (i in 0..2) drawCircle(tint, w * 0.07f, Offset(w * (0.22f + 0.28f * i), w * 0.5f))
             else -> for (i in 0..2) drawCircle(tint, w * 0.07f, Offset(w * 0.5f, w * (0.22f + 0.28f * i)))
         }
     }
@@ -178,12 +207,12 @@ fun Ico(kind: String, dp: Dp, tint: Color, filled: Boolean = false) {
 
 @Composable
 fun GBtn(ico: String, d: Dp = 44.dp, hi: Boolean = false, filled: Boolean = false, onClick: () -> Unit) {
-    val tint = if (hi && ico != "play" && ico != "pause") Tm.accent else Tm.cur.text
-    Box(Modifier.size(d).glass(d / 2, hi).clickable { onClick() }, Alignment.Center) { Ico(ico, d * 0.5f, tint, filled) }
+    val tint = if (hi && ico != "play" && ico != "pause") Tm.accent else Tm.text
+    Box(Modifier.size(d).bounce(onClick).glass(d / 2, hi), Alignment.Center) { Ico(ico, d * 0.5f, tint, filled) }
 }
 
 @Composable
-fun Cover(s: Song?, r: Dp, modifier: Modifier, glow: Boolean = false) {
+fun Cover(s: Song?, r: Dp, modifier: Modifier, glow: Boolean = false, rimColors: List<Color>? = null) {
     val ctx = LocalContext.current
     val bmp by produceState<ImageBitmap?>(null, s?.id) {
         value = if (s == null) null else Art.peek(s.id)
@@ -191,19 +220,23 @@ fun Cover(s: Song?, r: Dp, modifier: Modifier, glow: Boolean = false) {
     }
     val sh = RoundedCornerShape(r * Tm.radiusMul)
     val g = Tm.grad
-    val rim: Brush = if (glow) Brush.sweepGradient(g + g.first())
+    val rim: Brush = if (rimColors != null && rimColors.size >= 2) Brush.sweepGradient(rimColors + rimColors.first())
+    else if (glow) Brush.sweepGradient(g + g.first())
+    else if (Tm.cur.luxe) SolidColor(Color(0x5CFFE6B4))
     else Brush.verticalGradient(listOf(Color.White.copy(0.6f), Color.White.copy(0.08f)))
     Box(modifier.clip(sh).background(Color(0xFF141414)), Alignment.Center) {
         val b = bmp
-        if (b != null) Image(b, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        val fa by animateFloatAsState(if (b != null) 1f else 0f, tween(300), label = "cv")
+        if (b != null) Image(b, null, Modifier.fillMaxSize().alpha(fa), contentScale = ContentScale.Crop)
         else T("♪", 32.sp, 0.5f)
-        Box(Modifier.fillMaxSize().border(if (glow) 2.dp else 1.dp, rim, sh))
+        Box(Modifier.fillMaxSize().border(if (glow || rimColors != null) 2.dp else 1.dp, rim, sh))
     }
 }
 
 @Composable
 fun NavIcon(k: Int, sel: Boolean) {
-    val col = Tm.cur.text.copy(alpha = if (sel) 1f else 0.6f)
+    val lx = Tm.cur.luxe
+    val col = if (sel && lx) Tm.accent else Tm.text.copy(alpha = if (sel) 1f else if (lx) 0.88f else 0.6f)
     Canvas(Modifier.size(28.dp)) {
         val w = size.width
         val sw = w * 0.085f
@@ -229,6 +262,10 @@ fun NavIcon(k: Int, sel: Boolean) {
                 drawArc(col.copy(alpha = 0.55f), 200f, 70f, false, Offset(w * 0.22f, w * 0.22f), Size(w * 0.4f, w * 0.4f), style = Stroke(sw * 0.7f, cap = StrokeCap.Round))
                 drawLine(col, Offset(w * 0.64f, w * 0.64f), Offset(w * 0.9f, w * 0.9f), sw * 1.3f, StrokeCap.Round)
             }
+            5 -> {
+                drawArc(col, 40f, 300f, false, Offset(w * 0.1f, w * 0.1f), Size(w * 0.8f, w * 0.8f), style = Stroke(sw, cap = StrokeCap.Round))
+                for ((dx, dy) in listOf(0.32f to 0.40f, 0.5f to 0.28f, 0.68f to 0.40f, 0.30f to 0.58f)) drawCircle(col, w * 0.06f, Offset(w * dx, w * dy))
+            }
             else -> {
                 for (i in 0 until 8) {
                     rotate(45f * i, center) {
@@ -248,7 +285,7 @@ fun Waveform(seed: Long, frac: Float, onSeek: (Float) -> Unit, modifier: Modifie
     val cb by rememberUpdatedState(onSeek)
     val done by rememberUpdatedState(onDone)
     val ac = Tm.accent
-    val tx = Tm.cur.text
+    val tx = Tm.text
     Canvas(modifier
         .pointerInput(Unit) { detectTapGestures { cb((it.x / size.width).coerceIn(0f, 1f)); done() } }
         .pointerInput(Unit) {
@@ -272,7 +309,7 @@ fun SeekBar(frac: Float, onSeek: (Float) -> Unit, modifier: Modifier, onDone: ()
     val cb by rememberUpdatedState(onSeek)
     val done by rememberUpdatedState(onDone)
     val g = Tm.grad
-    val tx = Tm.cur.text
+    val tx = Tm.text
     Canvas(modifier.height(28.dp)
         .pointerInput(Unit) { detectTapGestures { cb((it.x / size.width).coerceIn(0f, 1f)); done() } }
         .pointerInput(Unit) {
@@ -297,7 +334,7 @@ fun RingPlay(playing: Boolean, onClick: () -> Unit) {
             drawCircle(Brush.sweepGradient(g + g.first()), r - 4f, style = Stroke(6f))
             drawCircle(Color.White.copy(0.1f), r - 10f)
         }
-        Ico(if (playing) "pause" else "play", 38.dp, Tm.cur.text)
+        Ico(if (playing) "pause" else "play", 38.dp, Tm.text)
     }
 }
 
@@ -306,7 +343,7 @@ fun RingPlay(playing: Boolean, onClick: () -> Unit) {
 fun Bar(v: Float, lo: Float, hi: Float, label: String, valText: String, h: Dp = 170.dp, w: Dp = 24.dp, onChange: (Float) -> Unit) {
     val cb by rememberUpdatedState(onChange)
     val ac = Tm.accent
-    val tx = Tm.cur.text
+    val tx = Tm.text
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         T(valText, 10.sp, 0.7f)
         Spacer(Modifier.height(3.dp))
@@ -316,11 +353,7 @@ fun Bar(v: Float, lo: Float, hi: Float, label: String, valText: String, h: Dp = 
             Canvas(Modifier.fillMaxSize()) {
                 val base = if (lo < 0f) size.height * hi / (hi - lo) else size.height
                 val y = size.height * (hi - v) / (hi - lo)
-                if (lo < 0f) {
-                    drawLine(tx.copy(0.12f), Offset(size.width * 0.25f, size.height * 0.25f), Offset(size.width * 0.75f, size.height * 0.25f), 2f)
-                    drawLine(tx.copy(0.12f), Offset(size.width * 0.25f, size.height * 0.75f), Offset(size.width * 0.75f, size.height * 0.75f), 2f)
-                    drawLine(tx.copy(0.4f), Offset(0f, base), Offset(size.width, base), 2f)
-                }
+                if (lo < 0f) drawLine(tx.copy(0.3f), Offset(0f, base), Offset(size.width, base), 2f)
                 drawRoundRect(ac.copy(0.9f), Offset(size.width * 0.15f, minOf(y, base)),
                     Size(size.width * 0.7f, abs(y - base).coerceAtLeast(3f)), CornerRadius(size.width * 0.35f))
             }
@@ -335,7 +368,7 @@ fun Bar(v: Float, lo: Float, hi: Float, label: String, valText: String, h: Dp = 
 fun HSlider(v: Float, lo: Float, hi: Float, onChange: (Float) -> Unit) {
     val cb by rememberUpdatedState(onChange)
     val ac = Tm.accent
-    val tx = Tm.cur.text
+    val tx = Tm.text
     Canvas(Modifier.fillMaxWidth().height(34.dp)
         .pointerInput(Unit) { detectHorizontalDragGestures { c, _ -> c.consume(); cb(lo + (hi - lo) * ((c.position.x - 14f) / (size.width - 28f)).coerceIn(0f, 1f)) } }
         .pointerInput(Unit) { detectTapGestures { cb(lo + (hi - lo) * ((it.x - 14f) / (size.width - 28f)).coerceIn(0f, 1f)) } }) {
@@ -364,9 +397,9 @@ fun SliderRow(label: String, valText: String, v: Float, lo: Float, hi: Float, on
 fun Toggle(on: Boolean, onChange: (Boolean) -> Unit) {
     val ac = Tm.accent
     val x by animateDpAsState(if (on) 22.dp else 2.dp, label = "tg")
-    val bg by animateColorAsState(if (on) ac.copy(0.9f) else Tm.cur.text.copy(0.18f), label = "tgc")
+    val bg by animateColorAsState(if (on) ac.copy(0.9f) else Tm.text.copy(0.18f), label = "tgc")
     Box(Modifier.width(48.dp).height(28.dp).clip(RoundedCornerShape(14.dp)).background(bg).clickable { onChange(!on) }) {
-        Box(Modifier.offset(x, 2.dp).size(24.dp).clip(CircleShape).background(if (on) Color.White else Tm.cur.text.copy(0.6f)))
+        Box(Modifier.offset(x, 2.dp).size(24.dp).clip(CircleShape).background(if (on) Color.White else Tm.text.copy(0.6f)))
     }
 }
 
@@ -388,13 +421,106 @@ fun Tile(title: String, on: Boolean?, onToggle: (Boolean) -> Unit = {}, content:
 fun Pill(t: String, hi: Boolean = false, mod: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val ac = Tm.accent
     val shape = RoundedCornerShape(22.dp * Tm.radiusMul)
-    Box(mod.glass(22.dp, false).then(if (hi) Modifier.background(ac.copy(0.28f)).border(1.5.dp, ac, shape) else Modifier)
-        .clickable { onClick() }.padding(horizontal = if (compact) 6.dp else 18.dp, vertical = 12.dp), Alignment.Center) {
-        T(if (hi) "✓ " + t else t, if (compact) 13.sp else 15.sp, lines = 1, w = if (hi) FontWeight.Medium else null)
+    val a by animateFloatAsState(if (hi) 1f else 0f, tween(220), label = "pill")
+    Box(mod.bounce(onClick).glass(22.dp, false).background(ac.copy(0.28f * a)).border(1.5.dp, ac.copy(a), shape)
+        .padding(horizontal = if (compact) 8.dp else 18.dp, vertical = if (compact) 10.dp else 12.dp), Alignment.Center) {
+        T(if (hi && !compact) "✓ " + t else t, if (compact) 13.sp else 15.sp, lines = 1, w = if (hi) FontWeight.Medium else null)
     }
 }
 
-class Item(val art: Song?, val title: String, val sub: String, val click: () -> Unit) { var isSong = false }
+/** Soft press animation for buttons. */
+fun Modifier.bounce(onClick: () -> Unit): Modifier = composed {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val sc by animateFloatAsState(if (pressed) 0.92f else 1f, spring(dampingRatio = 0.55f, stiffness = 500f), label = "bounce")
+    this.graphicsLayer { scaleX = sc; scaleY = sc }.clickable(interactionSource = src, indication = null, onClick = onClick)
+}
+
+@Composable
+fun NowBars(playing: Boolean) {
+    val tr = rememberInfiniteTransition(label = "nb")
+    val a by tr.animateFloat(0.3f, 1f, infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val b by tr.animateFloat(1f, 0.35f, infiniteRepeatable(tween(430, easing = LinearEasing), RepeatMode.Reverse), label = "b")
+    val c by tr.animateFloat(0.5f, 1f, infiniteRepeatable(tween(610, easing = LinearEasing), RepeatMode.Reverse), label = "c")
+    val col = Tm.text
+    Canvas(Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val hs = if (playing) listOf(a, b, c) else listOf(0.5f, 0.8f, 0.4f)
+        hs.forEachIndexed { i, f -> drawRoundRect(col, Offset(w * (0.08f + 0.32f * i), h * (1f - f)), Size(w * 0.22f, h * f), CornerRadius(w * 0.08f)) }
+    }
+}
+
+// Tall equalizer-style bar: outlined pill, centre line and a thumb that grows with the value
+@Composable
+fun BandBar(v: Float, lo: Float, hi: Float, label: String, valText: String, w: Dp, onChange: (Float) -> Unit) {
+    val cb by rememberUpdatedState(onChange)
+    var dragging by remember { mutableStateOf(false) }
+    val av by animateFloatAsState(v, spring(stiffness = 380f), label = "bb")
+    val shown = if (dragging) v else av
+    val ac = Tm.accent
+    val tx = Tm.text
+    Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+        T(valText, 11.sp, 0.8f)
+        Spacer(Modifier.height(4.dp))
+        Box(Modifier.weight(1f).width(w).clip(RoundedCornerShape(w / 2)).border(1.dp, tx.copy(0.45f), RoundedCornerShape(w / 2))
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(onDragStart = { dragging = true }, onDragEnd = { dragging = false }, onDragCancel = { dragging = false }) { c, _ ->
+                    c.consume(); cb(lo + (hi - lo) * (1f - (c.position.y / size.height).coerceIn(0f, 1f)))
+                }
+            }
+            .pointerInput(Unit) { detectTapGestures { cb(lo + (hi - lo) * (1f - (it.y / size.height).coerceIn(0f, 1f))) } }) {
+            Canvas(Modifier.fillMaxSize()) {
+                val h = size.height
+                val y = h * (hi - shown) / (hi - lo)
+                if (lo < 0f) { val mid = h * hi / (hi - lo); drawLine(tx.copy(0.45f), Offset(0f, mid), Offset(size.width, mid), 2f) }
+                val mag = if (lo < 0f) abs(shown) / hi else shown.coerceIn(0f, 1f)
+                val th = 4.dp.toPx() + mag * 26.dp.toPx()
+                val top = (y - th / 2f).coerceIn(2f, maxOf(2f, h - th - 2f))
+                drawRoundRect(ac, Offset(5.dp.toPx(), top), Size(size.width - 10.dp.toPx(), th), CornerRadius(th / 2f))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        T(label, 11.sp, 0.85f)
+    }
+}
+
+class Item(val art: Song?, val title: String, val sub: String, val isSong: Boolean = false, val click: () -> Unit)
+
+@Composable
+fun ItemsView(list: List<Item>, grid: Boolean) {
+    if (grid) {
+        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(list) { x ->
+                Column(Modifier.bounce { x.click() }) {
+                    Cover(x.art, 20.dp, Modifier.fillMaxWidth().aspectRatio(1f))
+                    T(x.title, 14.sp, mod = Modifier.padding(top = 6.dp, start = 4.dp), lines = 1)
+                    T(x.sub, 12.sp, 0.6f, Modifier.padding(start = 4.dp), 1)
+                }
+            }
+        }
+    } else {
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(list) { x ->
+                val art = x.art
+                val playingNow = x.isSong && art != null && S.curId == art.id.toString()
+                val shape = RoundedCornerShape(26.dp * Tm.radiusMul)
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).bounce { x.click() }.glass(26.dp)
+                    .then(if (playingNow) Modifier.border(1.5.dp, Tm.accent, shape) else Modifier).padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Cover(art, 16.dp, Modifier.size(54.dp))
+                    Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                        T(x.title, 16.sp, lines = 1)
+                        T(x.sub, 13.sp, 0.6f, lines = 1)
+                    }
+                    if (playingNow) { Spacer(Modifier.width(8.dp)); NowBars(S.playing) }
+                }
+            }
+        }
+    }
+}
+
 
 @Composable
 fun SectionLabel(t: String) = T(t, 12.sp, 0.55f, Modifier.padding(start = 4.dp, bottom = 6.dp), w = FontWeight.Medium)
@@ -410,61 +536,14 @@ fun ScreenTitle(title: String, sub: String = "", right: @Composable RowScope.() 
     }
 }
 
-// Outlined chip: tabs, presets, small actions
+// Outlined chip: presets, mode switches, small actions
 @Composable
 fun Chip(text: String, sel: Boolean, mod: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
     val ac = Tm.accent
     val shape = RoundedCornerShape(20.dp * Tm.radiusMul)
     Box(mod.clip(shape).background(if (sel) ac.copy(0.2f) else Color.Transparent, shape)
-        .border(1.dp, if (sel) ac.copy(0.9f) else Tm.cur.text.copy(0.25f), shape)
-        .clickable { onClick() }.padding(horizontal = if (compact) 8.dp else 16.dp, vertical = 8.dp), Alignment.Center) {
+        .border(1.dp, if (sel) ac.copy(0.9f) else Tm.text.copy(0.25f), shape)
+        .bounce(onClick).padding(horizontal = if (compact) 8.dp else 16.dp, vertical = 8.dp), Alignment.Center) {
         T(text, if (compact) 13.sp else 14.sp, if (sel) 1f else 0.7f, lines = 1, w = if (sel) FontWeight.Medium else null)
-    }
-}
-
-@Composable
-fun NowBars(tint: Color) {
-    Canvas(Modifier.size(20.dp)) {
-        val w = size.width
-        val hs = listOf(0.5f, 0.95f, 0.7f)
-        for (i in 0..2) {
-            val h = size.height * hs[i]
-            drawRoundRect(tint, Offset(w * (0.12f + 0.3f * i), size.height - h), Size(w * 0.18f, h), CornerRadius(w * 0.09f))
-        }
-    }
-}
-
-@Composable
-fun ItemsView(list: List<Item>, grid: Boolean) {
-    if (grid) {
-        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(list) { x ->
-                val now = x.isSong && x.art?.id?.toString() == S.curId
-                Column(Modifier.clickable { x.click() }) {
-                    Cover(x.art, 22.dp, Modifier.fillMaxWidth().aspectRatio(1f))
-                    Row(Modifier.padding(top = 6.dp, start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (now) { NowBars(Tm.accent); Spacer(Modifier.width(4.dp)) }
-                        T(x.title, 14.sp, lines = 1, w = if (now) FontWeight.Medium else null)
-                    }
-                    T(x.sub, 12.sp, 0.6f, Modifier.padding(start = 4.dp), 1)
-                }
-            }
-        }
-    } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(list) { x ->
-                val now = x.isSong && x.art?.id?.toString() == S.curId
-                Row(Modifier.fillMaxWidth().glass(20.dp, now).clickable { x.click() }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Cover(x.art, 14.dp, Modifier.size(52.dp))
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        T(x.title, 15.sp, lines = 1, w = if (now) FontWeight.Medium else null)
-                        T(x.sub, 12.sp, 0.6f, lines = 1)
-                    }
-                    if (now) NowBars(Tm.accent)
-                    else if (!x.isSong) T("›", 22.sp, 0.5f, Modifier.padding(end = 6.dp))
-                }
-            }
-        }
     }
 }

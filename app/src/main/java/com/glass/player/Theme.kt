@@ -12,9 +12,18 @@ import androidx.compose.ui.text.font.FontFamily
 // (for example caveat.ttf) and change this to FontFamily(Font(R.font.caveat)).
 val StudioFont: FontFamily = FontFamily.Default
 
+/** Luxe Gold palette (deep black, ivory text, gold accents). */
+object Lx {
+    val label = Color(0xFFC9A96A)
+    val muted = Color(0xFFB9A98A)
+    val gold = Color(0xFFE8C480)
+    val goldBright = Color(0xFFF7DFB0)
+    val soft = Color(0xFFE9DCC4)
+}
+
 class Th(val name: String, val bg: List<Color>, val tint: List<Color>, val rim: Color, val text: Color,
          val accent: Color, val flat: Boolean = false, val neon: Boolean = false,
-         val grad: List<Color> = listOf(accent, accent), val studio: Boolean = false)
+         val grad: List<Color> = listOf(accent, accent), val studio: Boolean = false, val luxe: Boolean = false)
 
 object Tm {
     var idx by mutableIntStateOf(0)
@@ -23,6 +32,12 @@ object Tm {
     var radiusMul by mutableFloatStateOf(1f)
     var glow by mutableIntStateOf(0)   // 0 auto, 1 on, 2 off
     var seek by mutableIntStateOf(0)   // 0 auto, 1 waveform, 2 bar
+    var bgMode by mutableIntStateOf(0) // 0 theme, 1 solid colour, 2 gradient
+    var specBg by mutableIntStateOf(1)    // spectrum bars behind the player controls: 1 on, 0 off
+    var artGlow by mutableIntStateOf(1)   // glow made from the song artwork: 1 on, 0 off
+    var glowSize by mutableFloatStateOf(1f) // how far the artwork glow reaches
+    var bg1 by mutableStateOf(Color.Black)
+    var bg2 by mutableStateOf(Color(0xFF1E1B4B))
 
     val themes = listOf(
         Th("Liquid glass", listOf(Color.Black), listOf(Color(0x8CFF7A1A), Color(0x4D8A2B10)), Color.White, Color.White, Color.White),
@@ -46,10 +61,20 @@ object Tm {
         Th("Synthwave sunset", listOf(Color(0xFF140A2B), Color(0xFF4B1D6E), Color(0xFFB5367A)), listOf(Color(0x2EFFFFFF), Color(0x10FFFFFF)), Color(0xFFFF9AD5), Color.White, Color(0xFFFF6EC7),
             grad = listOf(Color(0xFFFF6EC7), Color(0xFFFFB86B))),
         Th("Studio dark", listOf(Color.Black), listOf(Color(0xFF1C1C1E), Color(0xFF1C1C1E)), Color(0xFF48484A), Color.White, Color(0xFFF2F2F7),
-            flat = true, studio = true)
+            flat = true, studio = true),
+        Th("Luxe Gold", listOf(Color(0xFF0A0908)), listOf(Color(0x0DFFF0D2), Color(0x0DFFF0D2)), Color(0x38E8C480), Color(0xFFF4ECDE), Color(0xFFE8C480),
+            flat = true, luxe = true)
     )
     val studioIdx: Int get() = themes.indexOfFirst { it.studio }
+    val luxeIdx: Int get() = themes.indexOfFirst { it.luxe }
     val cur: Th get() = themes[idx.coerceIn(0, themes.size - 1)]
+    private fun lum(c: Color) = 0.299f * c.red + 0.587f * c.green + 0.114f * c.blue
+    /** Text colour: theme colour, or auto light/dark when the user picks a custom background */
+    val text: Color get() {
+        if (bgMode == 0) return cur.text
+        val l = if (bgMode == 1) lum(bg1) else (lum(bg1) + lum(bg2)) / 2f
+        return if (l > 0.6f) Color(0xFF1B1B22) else Color.White
+    }
     val accent: Color get() = accOverride ?: cur.accent
     val grad: List<Color> get() = accOverride?.let { listOf(it, it) } ?: cur.grad
     val showGlow: Boolean get() = if (glow == 0) cur.neon else glow == 1
