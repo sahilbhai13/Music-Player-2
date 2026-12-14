@@ -80,14 +80,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
@@ -98,8 +95,6 @@ import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -127,7 +122,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
-import androidx.media3.exoplayer.SeekParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1585,7 +1579,6 @@ fun Library() {
     val fr = remember { FocusRequester() }
     val vt = S.viewTick
     if (newPl) NameDialog("New playlist", "Playlist name", { S.newPl(it) }) { newPl = false }
-    LaunchedEffect(cur, S.libOpen) { sel = emptySet() }
     androidx.activity.compose.BackHandler(sel.isNotEmpty()) { sel = emptySet() }
     LaunchedEffect(S.libSearch) { if (S.libSearch) { searchOpen = true; S.libSearch = false } }
     LaunchedEffect(searchOpen) { if (searchOpen) { try { fr.requestFocus() } catch (_: Exception) {} } }
@@ -1593,6 +1586,7 @@ fun Library() {
     val tabs = S.visibleTabs
     val cur = if (S.libTab in tabs) S.libTab else "all"
     val openName = S.libOpen ?: ""
+    LaunchedEffect(cur, S.libOpen) { sel = emptySet() }
     val ti = tabs.indexOf(cur)
     val sortK = S.tabSort(cur, vt)
     val ascK = S.tabAsc(cur, vt)
